@@ -8,7 +8,9 @@ import { Footer } from "@/components/Footer";
 import { CopyButton } from "@/components/CopyButton";
 import { Badge } from "@/components/Badge";
 import { formatFileSize } from "@/lib/format";
-import { verifyInBrowser } from "@/lib/verify-client";
+import { verifyFilesInBatches, verifyInBrowser, type BulkVerifyItemResult } from "@/lib/verify-client";
+import { extractZipEntries } from "@/lib/zip";
+import { hashLeafBrowser, verifyMerkleProofBrowser, type MerkleProofStepBrowser } from "@/lib/crypto/merkle-browser";
 import {
   ShieldCheckIcon,
   ShieldAlertIcon,
@@ -23,9 +25,19 @@ import {
   ArrowRightIcon,
 } from "@/components/Icons";
 
+interface SignatureSummary {
+  requestId: string;
+  requestStatus: string;
+  signerEmail: string;
+  signedAt: string;
+  publicKey: string | null;
+  valid: boolean;
+}
+
 interface Result {
   authentic: boolean;
-  document?: { title: string; registeredAt: string };
+  document?: { title: string; registeredAt: string; status?: string | null; expiresAt?: string | null };
+  signatures?: SignatureSummary[];
   closestMatch: null | {
     title: string;
     storedBlocks: number;
@@ -51,6 +63,7 @@ function VerifyStateBanner({ result }: { result: Result }) {
 }
 function VerifyForm() {
   const searchParams = useSearchParams();
+  const [mode, setMode] = useState<"single" | "bulk" | "proof">("single");
   const [file, setFile] = useState<File | null>(null);
   const [documentId, setDocumentId] = useState("");
   const [result, setResult] = useState<Result | null>(null);
@@ -58,6 +71,18 @@ function VerifyForm() {
   const [busy, setBusy] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Bulk verification state
+  const [bulkResults, setBulkResults] = useState<BulkVerifyItemResult[] | null>(null);
+  const [bulkProgress, setBulkProgress] = useState("");
+  const [bulkBusy, setBulkBusy] = useState(false);
+
+  // Selective disclosure proof verifier state
+  const [proofJsonText, setProofJsonText] = useState("");
+  const [blockBytesFile, setBlockBytesFile] = useState<File | null>(null);
+  const [proofResults, setProofResults] = useState<
+    { blockIndex: number; valid: boolean; blockMatch: boolean | null }[] | null
+  >(null);
 
   useEffect(() => {
     const docIdParam = searchParams.get("documentId");
@@ -99,8 +124,243 @@ function VerifyForm() {
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
+  async function onBulkSelect(fileList: FileList | null) {
+    if (!fileList || fileList.length === 0) return;
+    setBulkBusy(true);
+    setError("");
+    setBulkResults(null);
+    try {
+      const items: { name: string; buffer: ArrayBuffer }[] = [];
+      for (const f of Array.from(fileList)) {
+        if (f.name.toLowerCase().endsWith(".zip")) {
+          const entries = await extractZipEntries(await f.arrayBuffer());
+          for (const e of entries) items.push({ name: `${f.name}:${e.name}`, buffer: e.data });
+        } else {
+          items.push({ name: f.name, buffer: await f.arrayBuffer() });
+        }
+      }
+      if (items.length === 0) throw new Error("No files found to verify.");
+      if (items.length > 100) throw new Error("Maximum 100 files per bulk run.");
+      const res = await verifyFilesInBatches(items, (done, total) => {
+        setBulkProgress(`Hashed ${done} / ${total} files…`);
+      });
+      setBulkResults(res);
+    } catch (e) {
+      setError((e as Error).message || "Bulk verification failed.");
+    } finally {
+      setBulkBusy(false);
+      setBulkProgress("");
+    }
+  }
+
+  function exportBulkCsv() {
+    if (!bulkResults) return;
+    const esc = (s: string) => `"${s.replace(/"/g, '""')}"`;
+    const rows = [
+      ["File", "Authentic", "State", "Document", "Details"].join(","),
+      ...bulkResults.map((r) =>
+        [
+          esc(r.name),
+          String(r.authentic),
+          esc(r.state),
+          esc(r.document?.title ?? ""),
+          esc(r.reason ?? (r.state === "superseded" ? `v${r.versionNumber} of v${r.currentVersionNumber}` : "")),
+        ].join(",")
+      ),
+    ].join("\n");
+    const blob = new Blob([rows], { type: "text/csv" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "vault-bulk-verification.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function onVerifyProofJson() {
+    setError("");
+    setProofResults(null);
+    try {
+      const parsed = JSON.parse(proofJsonText) as {
+        merkleRoot?: string;
+        proofs?: { blockIndex: number; leafHash: string; proof: MerkleProofStepBrowser[] }[];
+      };
+      if (!parsed.merkleRoot || !Array.isArray(parsed.proofs) || parsed.proofs.length === 0) {
+        throw new Error("Proof JSON must include merkleRoot and non-empty proofs array.");
+      }
+      const rawChunkHash = blockBytesFile
+        ? await hashLeafBrowser(new Uint8Array(await blockBytesFile.arrayBuffer()))
+        : null;
+      const out = [];
+      for (const p of parsed.proofs) {
+        const valid = await verifyMerkleProofBrowser(p.leafHash, p.proof, parsed.merkleRoot);
+        const blockMatch = rawChunkHash ? rawChunkHash === p.leafHash.toLowerCase() : null;
+        out.push({ blockIndex: p.blockIndex, valid, blockMatch });
+      }
+      setProofResults(out);
+    } catch (e) {
+      setError((e as Error).message || "Invalid proof JSON.");
+    }
+  }
+
   return (
     <div className="space-y-8">
+      <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-xs">
+        {(
+          [
+            ["single", "Single File"],
+            ["bulk", "Bulk / ZIP"],
+            ["proof", "Selective Disclosure Proof"],
+          ] as const
+        ).map(([k, label]) => (
+          <button
+            key={k}
+            type="button"
+            onClick={() => {
+              setMode(k);
+              setError("");
+            }}
+            className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors ${
+              mode === k ? "bg-blue-600 text-white" : "text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {mode === "bulk" && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-xs space-y-5">
+          <div className="space-y-1">
+            <h2 className="text-base font-bold text-slate-900">Bulk / ZIP Verification</h2>
+            <p className="text-xs text-slate-500">
+              Select multiple files or a <code className="font-mono">.zip</code> archive. Everything is hashed in your browser and sent in batches of up to 20.
+            </p>
+          </div>
+          <input
+            type="file"
+            multiple
+            disabled={bulkBusy}
+            onChange={(e) => onBulkSelect(e.target.files)}
+            className="block w-full text-sm text-slate-700 file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border file:border-slate-300 file:text-xs file:font-semibold file:bg-slate-50 hover:file:bg-slate-100"
+          />
+          {bulkBusy && (
+            <p className="flex items-center gap-2 text-xs text-slate-600">
+              <Spinner className="w-4 h-4" /> {bulkProgress || "Hashing and verifying…"}
+            </p>
+          )}
+          {bulkResults && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-700">
+                  Verified {bulkResults.length} file(s): {bulkResults.filter((r) => r.authentic).length} authentic
+                </span>
+                <button
+                  type="button"
+                  onClick={exportBulkCsv}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Export CSV
+                </button>
+              </div>
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                    <tr>
+                      <th className="py-2 px-3">File</th>
+                      <th className="py-2 px-3">Result</th>
+                      <th className="py-2 px-3">Matched / Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {bulkResults.map((r, i) => (
+                      <tr key={`${r.name}-${i}`}>
+                        <td className="py-2 px-3 font-medium text-slate-800">{r.name}</td>
+                        <td className="py-2 px-3">
+                          <Badge variant={r.authentic ? "emerald" : "rose"} size="sm">
+                            {r.authentic ? (r.state === "superseded" ? "Superseded" : "Authentic") : "Failed"}
+                          </Badge>
+                        </td>
+                        <td className="py-2 px-3 text-slate-600">
+                          {r.document?.title ?? r.reason ?? "No matching Merkle root"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+          {error && <p role="alert" className="text-xs text-rose-700">{error}</p>}
+        </div>
+      )}
+
+      {mode === "proof" && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-xs space-y-4">
+          <div className="space-y-1">
+            <h2 className="text-base font-bold text-slate-900">Client-Side Selective Disclosure Verifier</h2>
+            <p className="text-xs text-slate-500">
+              Verify a downloaded Proof JSON directly in your browser against its Merkle root—no server call or other blocks required.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <label className="font-semibold text-slate-700">Load Proof JSON file:</label>
+            <input
+              type="file"
+              accept="application/json,.json"
+              onChange={async (e) => {
+                const f = e.target.files?.[0];
+                if (f) setProofJsonText(await f.text());
+              }}
+              className="text-xs"
+            />
+          </div>
+          <textarea
+            rows={5}
+            value={proofJsonText}
+            onChange={(e) => setProofJsonText(e.target.value)}
+            placeholder='{"merkleRoot":"...","proofs":[{"blockIndex":0,"leafHash":"...","proof":[...]}]}'
+            className="w-full p-3 rounded-lg border border-slate-300 font-mono text-xs"
+          />
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <label className="font-semibold text-slate-700">Optional raw block file (to check leaf hash):</label>
+            <input
+              type="file"
+              onChange={(e) => setBlockBytesFile(e.target.files?.[0] ?? null)}
+              className="text-xs"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={onVerifyProofJson}
+            disabled={!proofJsonText.trim()}
+            className="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 disabled:opacity-50"
+          >
+            Verify Proof in Browser
+          </button>
+          {proofResults && (
+            <ul className="space-y-2 text-xs">
+              {proofResults.map((pr) => (
+                <li
+                  key={pr.blockIndex}
+                  className={`p-3 rounded-lg border ${
+                    pr.valid && pr.blockMatch !== false
+                      ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                      : "bg-rose-50 border-rose-200 text-rose-900"
+                  }`}
+                >
+                  Block #{pr.blockIndex}: Merkle path {pr.valid ? "VALID" : "INVALID"}
+                  {pr.blockMatch !== null && ` • Raw block bytes ${pr.blockMatch ? "MATCH leafHash" : "DO NOT match leafHash"}`}
+                </li>
+              ))}
+            </ul>
+          )}
+          {error && <p role="alert" className="text-xs text-rose-700">{error}</p>}
+        </div>
+      )}
+
+      {mode === "single" && (
+      <>
       {/* Upload & Verification Input Form */}
       <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-xs space-y-6">
         {/* Drag and Drop Zone */}
@@ -279,14 +539,47 @@ function VerifyForm() {
                 <div className="bg-white/80 border border-emerald-200 rounded-lg p-4 space-y-2 text-xs sm:text-sm text-slate-800">
                   <div className="flex justify-between border-b border-emerald-100 pb-2">
                     <span className="text-slate-500 font-medium">Matched Document:</span>
-                    <span className="font-bold text-slate-900">{result.document.title}</span>
-                  </div>
-                  <div className="flex justify-between pt-1">
-                    <span className="text-slate-500 font-medium">Attestation Timestamp:</span>
-                    <span className="font-semibold text-slate-900">
-                      {new Date(result.document.registeredAt).toLocaleString()}
+                    <span className="font-bold text-slate-900">
+                      {result.document.title}
+                      {result.document.status && (
+                        <span className="ml-2 px-2 py-0.5 rounded text-[11px] font-semibold bg-slate-100 text-slate-700">
+                          {result.document.status}
+                        </span>
+                      )}
                     </span>
                   </div>
+                  {result.document.registeredAt && (
+                    <div className="flex justify-between pt-1">
+                      <span className="text-slate-500 font-medium">Attestation Timestamp:</span>
+                      <span className="font-semibold text-slate-900">
+                        {new Date(result.document.registeredAt).toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {result.signatures && result.signatures.length > 0 && (
+                <div className="bg-white/90 border border-emerald-200 rounded-lg p-4 space-y-2">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-emerald-900">
+                    Cryptographic Signatures ({result.signatures.length})
+                  </h4>
+                  <ul className="divide-y divide-emerald-100 text-xs">
+                    {result.signatures.map((sig, i) => (
+                      <li key={`${sig.requestId}-${i}`} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-semibold text-slate-900">{sig.signerEmail}</span>
+                          <span className="ml-2 text-slate-500">
+                            signed {new Date(sig.signedAt).toLocaleString()}
+                          </span>
+                          <span className="ml-2 text-[11px] text-slate-400">({sig.requestStatus})</span>
+                        </div>
+                        <Badge variant={sig.valid ? "emerald" : "rose"} size="sm">
+                          {sig.valid ? "Ed25519 Signature Valid" : "Invalid Signature"}
+                        </Badge>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
             </div>
@@ -400,6 +693,8 @@ function VerifyForm() {
             </div>
           </div>
         </section>
+      )}
+      </>
       )}
     </div>
   );

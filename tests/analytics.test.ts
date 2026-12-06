@@ -30,7 +30,5 @@ describe("GET /api/analytics", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()).data;
     expect(Array.isArray(body.verifications)).toBe(true);
-    expect(Array.isArray(body.events)).toBe(true);
-    expect(Array.isArray(body.exclusions)).toBe(true);
   });
 });

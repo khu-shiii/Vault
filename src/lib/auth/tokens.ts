@@ -23,14 +23,14 @@ export const accessTtlMs = () => ttlMs(accessTtl());
 export const refreshTtlMs = () => ttlMs(refreshTtl());
 
 export const signAccessToken = (c: Claims) =>
-  new SignJWT({ ...c, type: "access" })
+  new SignJWT({ ...c, tokenVersion: c.tokenVersion ?? 1, type: "access" })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
     .setExpirationTime(accessTtl())
     .sign(secret("JWT_ACCESS_SECRET"));
 
 export const signRefreshToken = (c: Claims) =>
-  new SignJWT({ ...c, type: "refresh" })
+  new SignJWT({ ...c, tokenVersion: c.tokenVersion ?? 1, type: "refresh" })
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
     .setJti(randomUUID())

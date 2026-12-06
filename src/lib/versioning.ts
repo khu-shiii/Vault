@@ -22,6 +22,7 @@ export async function findSupersededVersion(merkleRoot: string) {
   });
 
   return {
+    documentId: old.documentId,
     documentTitle: old.document.title,
     versionNumber: old.versionNumber,
     currentVersionNumber: latest?.versionNumber ?? old.versionNumber,

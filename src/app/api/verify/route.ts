@@ -6,7 +6,7 @@ import { parseHashes, verifyHashes } from "@/lib/verify";
 /** Fallback: the server hashes an uploaded file and discards it. Prefer POST /api/verify/hashes. */
 export const POST = handle(async (req) => {
   const ip = clientIp(req);
-  rateLimit(`verify:${ip}`, 30, 60_000);
+  await rateLimit(`verify:${ip}`, 30, 60_000);
 
   const { form, buf } = await readFileUpload(req);
   const rawId = form.get("documentId");

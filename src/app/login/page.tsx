@@ -124,9 +124,6 @@ export default function LoginPage() {
                   "Sign in"
                 )}
               </button>
-              <p className="text-center text-sm text-slate-500">
-  New here? <Link href="/signup" className="font-semibold text-blue-600 hover:text-blue-800">Create account</Link>
-</p>
             </form>
           </div>
 

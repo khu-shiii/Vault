@@ -12,6 +12,8 @@ import { Badge, ActionBadge } from "@/components/Badge";
 import { CardSkeleton } from "@/components/LoadingSkeleton";
 import { formatFileSize } from "@/lib/format";
 import { AnchorPanel } from "@/components/AnchorPanel";
+import { SigningWorkflows } from "@/components/SigningWorkflows";
+import { SelectiveDisclosurePanel } from "@/components/SelectiveDisclosurePanel";
 import {
   ArrowLeftIcon,
   ShieldCheckIcon,
@@ -44,6 +46,9 @@ interface Detail {
     merkleRoot: string;
     fileSize: number;
     mimeType?: string;
+    isPublic?: boolean;
+    status?: "ACTIVE" | "EXPIRING" | "EXPIRED" | "REVOKED";
+    expiresAt?: string | null;
     blockCount: number;
     createdAt: string;
   };
@@ -200,6 +205,14 @@ export default function DocumentPage({ params }: { params: { id: string } }) {
                 <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
                   v{currentVersion}
                 </span>
+                {d.status && (
+                  <Badge
+                    variant={d.status === "ACTIVE" ? "emerald" : d.status === "EXPIRING" ? "amber" : "rose"}
+                    size="sm"
+                  >
+                    {d.status}
+                  </Badge>
+                )}
                 {d.mimeType && (
                   <span className="px-2 py-0.5 rounded text-[11px] font-mono bg-slate-100 text-slate-600 border border-slate-200">
                     {d.mimeType}
@@ -348,6 +361,26 @@ export default function DocumentPage({ params }: { params: { id: string } }) {
         </section>
 
         <AnchorPanel documentId={d.id} />
+
+        <SelectiveDisclosurePanel
+          documentId={d.id}
+          blockCount={d.blockCount}
+          isPublic={!!d.isPublic}
+          canModify={canModify}
+          onPublicChange={(next) =>
+            setData((prev) => (prev ? { ...prev, document: { ...prev.document, isPublic: next } } : prev))
+          }
+        />
+
+        <SigningWorkflows
+          documentId={d.id}
+          currentUserId={user?.id}
+          currentUserRole={user?.role}
+          canCreate={canModify}
+          onSignedAudit={(entry) =>
+            setData((prev) => (prev ? { ...prev, auditLog: [...prev.auditLog, entry] } : prev))
+          }
+        />
 
         {(canModify || versions.length > 0) && (
           <section

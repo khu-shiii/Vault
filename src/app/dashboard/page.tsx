@@ -28,6 +28,8 @@ interface Doc {
   title: string;
   fileSize: number;
   merkleRoot: string;
+  status?: "ACTIVE" | "EXPIRING" | "EXPIRED" | "REVOKED";
+  expiresAt?: string | null;
   createdAt: string;
   mimeType?: string;
   fileHash?: string;
@@ -50,6 +52,7 @@ export default function DashboardPage() {
   const [customTitle, setCustomTitle] = useState("");
   const [isDragging, setIsDragging] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [liveEvents, setLiveEvents] = useState<{ type: string; message: string; at: string }[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
@@ -68,6 +71,25 @@ export default function DashboardPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    if (!user) return;
+    const es = new EventSource("/api/stream");
+    const push = (type: string, raw: string) => {
+      try {
+        const ev = JSON.parse(raw) as { at?: string; data?: Record<string, unknown> };
+        const msg =
+          type === "verification"
+            ? `${ev.data?.authentic ? "Authentic" : "Failed"} verification on "${ev.data?.title ?? "document"}"`
+            : String(ev.data?.message ?? ev.data?.reason ?? `${type} event`);
+        setLiveEvents((prev) => [{ type, message: msg, at: ev.at ?? new Date().toISOString() }, ...prev].slice(0, 5));
+      } catch {}
+    };
+    es.addEventListener("verification", (e) => push("verification", (e as MessageEvent).data));
+    es.addEventListener("alert", (e) => push("alert", (e as MessageEvent).data));
+    es.addEventListener("tamper", (e) => push("tamper", (e as MessageEvent).data));
+    return () => es.close();
+  }, [user]);
 
   useEffect(() => {
     if (!successMsg) return;
@@ -199,6 +221,20 @@ export default function DashboardPage() {
             </p>
           </div>
         </div>
+
+        {liveEvents.length > 0 && (
+          <section className="rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3 text-xs space-y-1">
+            <p className="font-semibold text-blue-900">Live Verification &amp; Alert Stream</p>
+            <ul className="space-y-1 text-blue-800">
+              {liveEvents.map((ev, i) => (
+                <li key={`${ev.at}-${i}`}>
+                  <span className="font-mono uppercase mr-1.5">[{ev.type}]</span>
+                  {ev.message}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         {canAttest && (
           <section className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
@@ -385,13 +421,26 @@ export default function DashboardPage() {
                           className="cursor-pointer transition-colors hover:bg-slate-50"
                         >
                           <td className="px-4 py-3.5">
-                            <Link
-                              href={`/documents/${d.id}`}
-                              onClick={(e) => e.stopPropagation()}
-                              className="font-medium text-slate-900 hover:text-indigo-600"
-                            >
-                              {d.title}
-                            </Link>
+                            <div className="flex items-center gap-2">
+                              <Link
+                                href={`/documents/${d.id}`}
+                                onClick={(e) => e.stopPropagation()}
+                                className="font-medium text-slate-900 hover:text-indigo-600"
+                              >
+                                {d.title}
+                              </Link>
+                              {d.status && d.status !== "ACTIVE" && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                    d.status === "EXPIRING"
+                                      ? "bg-amber-100 text-amber-800"
+                                      : "bg-rose-100 text-rose-800"
+                                  }`}
+                                >
+                                  {d.status}
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="whitespace-nowrap px-4 py-3.5 text-slate-600">{formatFileSize(d.fileSize)}</td>
                           <td className="px-4 py-3.5">

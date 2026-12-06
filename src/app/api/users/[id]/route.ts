@@ -1,15 +1,16 @@
 import { ApiError, handle, ok, readJson } from "@/lib/api";
 import { db } from "@/lib/db";
 import { hashPassword } from "@/lib/auth/password";
-import { requirePermission } from "@/lib/auth/session";
+import { resolveOrgRole } from "@/lib/auth/permissions";
+import { invalidateUserAuthCache, requirePermission } from "@/lib/auth/session";
 import { logSecurityEvent } from "@/lib/security-events";
-import { parsePassword, parseRole } from "@/lib/validation";
+import { parsePassword } from "@/lib/validation";
 
 /** PATCH { role?, password?, disabled? }: change role, reset password, disable/enable. */
 export const PATCH = handle(async (req, { params }) => {
   const admin = await requirePermission(req, "user:manage");
   const body = await readJson(req);
-  const newRole = body.role !== undefined ? parseRole(body.role) : undefined;
+  const newRole = body.role !== undefined ? await resolveOrgRole(admin.organizationId, body.role) : undefined;
   const newPassword = body.password !== undefined ? parsePassword(body.password) : undefined;
   const disabled = body.disabled;
   if (disabled !== undefined && typeof disabled !== "boolean") throw new ApiError(400, "BAD_REQUEST", "disabled must be a boolean");
@@ -33,7 +34,7 @@ export const PATCH = handle(async (req, { params }) => {
     if (!target) throw new ApiError(404, "NOT_FOUND", "User not found");
 
     const removesAdmin =
-      target.role === "ADMIN" && !target.disabledAt && ((newRole !== undefined && newRole !== "ADMIN") || disabled === true);
+      target.role === "ADMIN" && !target.disabledAt && ((newRole !== undefined && newRole.name !== "ADMIN") || disabled === true);
     if (removesAdmin) {
       const others = await tx.user.count({
         where: { organizationId: admin.organizationId, role: "ADMIN", disabledAt: null, id: { not: target.id } },
@@ -41,19 +42,21 @@ export const PATCH = handle(async (req, { params }) => {
       if (others === 0) throw new ApiError(409, "LAST_ADMIN", "The organization must keep at least one active admin");
     }
 
+    const revokeTokens = passwordHash !== undefined || disabled !== undefined;
     const user = await tx.user.update({
       where: { id: target.id },
       data: {
-        ...(newRole !== undefined && { role: newRole }),
+        ...(newRole !== undefined && { role: newRole.name, roleId: newRole.id }),
         ...(passwordHash !== undefined && { passwordHash }),
         ...(disabled !== undefined && { disabledAt: disabled ? new Date() : null }),
+        ...(revokeTokens && { tokenVersion: { increment: 1 } }),
       },
       select: { id: true, email: true, role: true, disabledAt: true, createdAt: true },
     });
 
     const ctx = { organizationId: admin.organizationId, actorId: admin.userId, targetUserId: target.id };
-    if (newRole !== undefined && newRole !== target.role) {
-      await logSecurityEvent({ ...ctx, action: "USER_ROLE_CHANGED", details: { from: target.role, to: newRole } }, tx);
+    if (newRole !== undefined && newRole.name !== target.role) {
+      await logSecurityEvent({ ...ctx, action: "USER_ROLE_CHANGED", details: { from: target.role, to: newRole.name } }, tx);
     }
     if (passwordHash !== undefined) await logSecurityEvent({ ...ctx, action: "USER_PASSWORD_RESET" }, tx);
     if (disabled !== undefined && disabled !== !!target.disabledAt) {
@@ -66,5 +69,6 @@ export const PATCH = handle(async (req, { params }) => {
     return user;
   });
 
+  invalidateUserAuthCache(updated.id);
   return ok({ user: updated });
 });

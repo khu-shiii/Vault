@@ -3,6 +3,8 @@ import {
   buildMerkleTree,
   chunkBuffer,
   generateMerkleProof,
+  hashLeaf,
+  hashNode,
   sha256,
   verifyMerkleProof,
   CHUNK_SIZE,
@@ -44,6 +46,24 @@ describe("Merkle tree", () => {
     const tree = buildMerkleTree(chunks);
     const proof = generateMerkleProof(0, tree.levels);
     expect(verifyMerkleProof(sha256("tampered"), proof, tree.root)).toBe(false);
+  });
+
+  it("uses domain separation between leaf and internal node hashes", () => {
+    const a = Buffer.from("left-chunk");
+    const b = Buffer.from("right-chunk");
+    const leafA = hashLeaf(a);
+    const leafB = hashLeaf(b);
+
+    expect(leafA).not.toBe(sha256(a));
+    expect(hashNode(leafA, leafB)).not.toBe(
+      sha256(Buffer.concat([Buffer.from(leafA, "hex"), Buffer.from(leafB, "hex")]))
+    );
+
+    // Second-preimage attack: concatenating two child hashes as a single chunk must not match the 2-leaf root.
+    const twoLeafTree = buildMerkleTree([a, b]);
+    const forgedChunk = Buffer.concat([Buffer.from(leafA, "hex"), Buffer.from(leafB, "hex")]);
+    const singleLeafTree = buildMerkleTree([forgedChunk]);
+    expect(singleLeafTree.root).not.toBe(twoLeafTree.root);
   });
 });
 

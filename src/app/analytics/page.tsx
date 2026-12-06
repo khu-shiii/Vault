@@ -11,13 +11,13 @@ const AnalyticsCharts = dynamic(() => import("@/components/analytics/AnalyticsCh
 
 interface Raw {
   verifications: { at: string; authentic: boolean }[];
-  events: { at: string }[];
-  exclusions: { at: string; count: number }[];
 }
 
 interface Anomalies {
   model: string;
-  days: { day: string; count: number; z: number; flagged: boolean }[];
+  mean?: number;
+  stdev?: number;
+  days: { day: string; count: number; z: number; flagged: boolean; reason?: string }[];
 }
 
 export default function AnalyticsPage() {
@@ -47,7 +47,7 @@ export default function AnalyticsPage() {
     const row = (day: string) => {
       let r = map.get(day);
       if (!r) {
-        r = { day, verified: 0, failed: 0, events: 0, excluded: 0 };
+        r = { day, verified: 0, failed: 0 };
         map.set(day, r);
       }
       return r;
@@ -57,8 +57,6 @@ export default function AnalyticsPage() {
       if (v.authentic) r.verified += 1;
       else r.failed += 1;
     }
-    for (const e of raw.events) row(e.at.slice(0, 10)).events += 1;
-    for (const x of raw.exclusions) row(x.at.slice(0, 10)).excluded += x.count;
 
     return [...map.values()]
       .sort((a, b) => a.day.localeCompare(b.day))
@@ -82,7 +80,7 @@ export default function AnalyticsPage() {
 
       {anomalies && (
         <section>
-          <h2 className="mb-2 text-lg font-semibold">Unusual event days ({anomalies.model})</h2>
+          <h2 className="mb-2 text-lg font-semibold">Unusual verification days ({anomalies.model})</h2>
           {anomalies.days.length === 0 ? (
             <p className="text-sm text-slate-500">Not enough data to score yet (needs at least 2 days).</p>
           ) : (
@@ -91,7 +89,7 @@ export default function AnalyticsPage() {
                 .filter((d) => d.flagged)
                 .map((d) => (
                   <li key={d.day}>
-                    {d.day}: {d.count} events (z = {d.z})
+                    <strong>{d.day}</strong>: {d.count} verifications — {d.reason ?? `z = ${d.z}`}
                   </li>
                 ))}
               {anomalies.days.every((d) => !d.flagged) && <li>No unusual days found.</li>}

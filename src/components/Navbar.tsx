@@ -24,9 +24,9 @@ export function Navbar({ user: propUser, onLogout: propLogout }: NavbarProps) {
   const links = [
     { href: "/dashboard", label: "Ledger" },
     { href: "/verify", label: "Verify" },
-    ...(currentUser ? [{ href: "/analytics", label: "Analytics" }] : []),
-    ...(currentUser ? [{ href: "/operator", label: "Operator" }] : []),
-    ...(currentUser?.role === "ADMIN" ? [{ href: "/admin/users", label: "Users" }] : []),
+    { href: "/transparency", label: "Transparency" },
+    ...(currentUser ? [{ href: "/signing", label: "Signing" }, { href: "/keys", label: "Keys" }, { href: "/analytics", label: "Analytics" }, { href: "/usage", label: "Usage" }] : []),
+    ...(currentUser?.role === "ADMIN" ? [{ href: "/monitoring", label: "Monitoring" }, { href: "/admin/users", label: "Users & Roles" }, { href: "/admin/settings", label: "Settings" }] : []),
   ];
 
   const isActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);

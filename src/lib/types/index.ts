@@ -1,4 +1,5 @@
-export type Role = "ADMIN" | "SIGNER" | "VIEWER" | "PUBLIC_VERIFIER";
+export type DefaultRole = "ADMIN" | "SIGNER" | "VIEWER" | "PUBLIC_VERIFIER";
+export type Role = string;
 
 export type ActionType = "UPLOAD" | "VIEW" | "SIGN" | "PERMISSION_UPDATE";
 
@@ -109,6 +110,9 @@ export interface JwtPayload {
   userId: string;
   email: string;
   role: Role;
+  roleId?: string | null;
   organizationId: string;
+  tokenVersion?: number;
+  permissions?: string[];
   type: "access" | "refresh";
 }

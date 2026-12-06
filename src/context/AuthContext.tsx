@@ -8,6 +8,8 @@ export interface UserProfile {
   id?: string;
   email: string;
   role: string;
+  roleId?: string | null;
+  permissions?: string[];
   organizationId?: string;
 }
 

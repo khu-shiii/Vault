@@ -17,8 +17,6 @@ export interface DayRow {
   day: string;
   verified: number;
   failed: number;
-  events: number;
-  excluded: number;
   successRate: number;
 }
 
@@ -52,32 +50,6 @@ export default function AnalyticsCharts({ daily }: { daily: DayRow[] }) {
             <Tooltip />
             <Line type="monotone" dataKey="successRate" name="Success rate" stroke="#2563eb" />
           </LineChart>
-        </ResponsiveContainer>
-      </section>
-
-      <section>
-        <h3 className="mb-2 font-semibold">SDK event volume</h3>
-        <ResponsiveContainer width="100%" height={260}>
-          <LineChart data={daily}>
-            <CartesianGrid strokeDasharray="3 3" />
-            <XAxis dataKey="day" />
-            <YAxis allowDecimals={false} />
-            <Tooltip />
-            <Line type="monotone" dataKey="events" name="Events" stroke="#7c3aed" />
-          </LineChart>
-        </ResponsiveContainer>
-      </section>
-
-      <section>
-        <h3 className="mb-2 font-semibold">Policy exclusions</h3>
-        <ResponsiveContainer width="100%" height={260}>
-          <BarChart data={daily}>
-            <CartesianGrid strokeDasharray="3 3" />
-            <XAxis dataKey="day" />
-            <YAxis allowDecimals={false} />
-            <Tooltip />
-            <Bar dataKey="excluded" name="Excluded actions" fill="#ea580c" />
-          </BarChart>
         </ResponsiveContainer>
       </section>
     </div>

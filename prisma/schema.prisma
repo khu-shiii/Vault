@@ -10,13 +10,7 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-enum Role {
-  ADMIN
-  SIGNER
-  VIEWER
-  PUBLIC_VERIFIER
-}
-
+// Custom roles are stored in Role (roles) and Permission (permissions) tables per org.
 enum ActionType {
   UPLOAD
   VIEW
@@ -24,34 +18,83 @@ enum ActionType {
   PERMISSION_UPDATE
 }
 
+enum SigningMode {
+  SEQUENTIAL
+  PARALLEL
+}
+
+enum SigningRequestStatus {
+  PENDING
+  PARTIALLY_SIGNED
+  COMPLETE
+  CANCELLED
+  EXPIRED
+}
+
+enum SigningSlotStatus {
+  PENDING
+  SIGNED
+  DECLINED
+}
+
+enum DocumentStatus {
+  ACTIVE
+  EXPIRING
+  EXPIRED
+  REVOKED
+}
+
 model Organization {
-  id             String          @id @default(uuid())
-  name           String
-  createdAt      DateTime        @default(now()) @map("created_at")
-  eventMappings  Json            @default("{}") @map("event_mappings")
-  users          User[]
-  documents      Document[]
-  securityEvents SecurityEvent[]
-  apiKeys        ApiKey[]
-  customers      Customer[]
+  id                  String               @id @default(uuid())
+  name                String
+  retentionDays       Int?                 @map("retention_days")
+  expiringWindowDays  Int                  @default(7) @map("expiring_window_days")
+  reminderOffsetsDays Json                 @default("[7,1]") @map("reminder_offsets_days")
+  allowedMimeTypes    Json                 @default("[]") @map("allowed_mime_types")
+  maxFileSizeBytes    Int?                 @map("max_file_size_bytes")
+  ipAllowlist         Json                 @default("[]") @map("ip_allowlist")
+  defaultPublicBadge  Boolean              @default(false) @map("default_public_badge")
+  plan                String               @default("FREE")
+  monthlyUploadLimit  Int                  @default(100) @map("monthly_upload_limit")
+  monthlyVerifyLimit  Int                  @default(1000) @map("monthly_verify_limit")
+  monthlyBytesLimit   BigInt               @default(1073741824) @map("monthly_bytes_limit")
+  createdAt           DateTime             @default(now()) @map("created_at")
+  users               User[]
+  roles               OrgRole[]
+  documents           Document[]
+  securityEvents      SecurityEvent[]
+  invitations         Invitation[]
+  signingRequests     SigningRequest[]
+  notificationSetting NotificationSetting?
+  alertRules          AlertRule[]
+  alertEvents         AlertEvent[]
+  tamperAlerts        TamperAlert[]
+  monthlyUsage        OrgMonthlyUsage[]
 
   @@map("organizations")
 }
 
 model User {
-  id             String          @id @default(uuid())
-  organizationId String          @map("organization_id")
-  email          String          @unique
-  passwordHash   String          @map("password_hash")
-  role           Role            @default(VIEWER)
-  createdAt      DateTime        @default(now()) @map("created_at")
-  disabledAt     DateTime?       @map("disabled_at")
-  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  refreshTokens  RefreshToken[]
-  auditActions   AuditLogEntry[]
-  securityActed  SecurityEvent[] @relation("SecurityActor")
-  securityTarget SecurityEvent[] @relation("SecurityTarget")
+  id                    String           @id @default(uuid())
+  organizationId        String           @map("organization_id")
+  email                 String           @unique
+  passwordHash          String           @map("password_hash")
+  role                  String           @default("VIEWER")
+  roleId                String?          @map("role_id")
+  tokenVersion          Int              @default(1) @map("token_version")
+  createdAt             DateTime         @default(now()) @map("created_at")
+  disabledAt            DateTime?        @map("disabled_at")
+  organization          Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  roleRef               OrgRole?         @relation(fields: [roleId], references: [id], onDelete: SetNull)
+  refreshTokens         RefreshToken[]
+  auditActions          AuditLogEntry[]
+  securityActed         SecurityEvent[]  @relation("SecurityActor")
+  securityTarget        SecurityEvent[]  @relation("SecurityTarget")
+  keys                  UserKey[]
+  createdSigningReqs    SigningRequest[] @relation("CreatedSigningRequests")
+  assignedSigningSlots  SigningSlot[]    @relation("AssignedSigningSlots")
 
+  @@index([roleId], name: "idx_users_role_id")
   @@map("users")
 }
 
@@ -65,6 +108,8 @@ model RefreshToken {
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([tokenHash])
+  @@index([expiresAt])
+  @@index([revokedAt])
   @@map("refresh_tokens")
 }
 
@@ -76,9 +121,14 @@ model Document {
   merkleRoot     String @map("merkle_root")
   fileSize       Int    @map("file_size")
 
-  mimeType  String   @default("application/octet-stream") @map("mime_type")
-  metadata  Json     @default("{}") @map("metadata")
-  createdAt DateTime @default(now()) @map("created_at")
+  mimeType         String         @default("application/octet-stream") @map("mime_type")
+  metadata         Json           @default("{}") @map("metadata")
+  isPublic         Boolean        @default(false) @map("is_public")
+  status           DocumentStatus @default(ACTIVE)
+  expiresAt        DateTime?      @map("expires_at")
+  revokedAt        DateTime?      @map("revoked_at")
+  reminderSentDays Json           @default("[]") @map("reminder_sent_days")
+  createdAt        DateTime       @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
   organization         Organization          @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -86,6 +136,8 @@ model Document {
   auditLogEntries      AuditLogEntry[]
   verificationAttempts VerificationAttempt[]
   versions             DocumentVersion[]
+  signingRequests      SigningRequest[]
+  tamperAlerts         TamperAlert[]
 
   @@index([fileHash], name: "idx_documents_file_hash")
   @@index([merkleRoot], name: "idx_documents_merkle_root")
@@ -162,137 +214,6 @@ model SecurityEvent {
   @@map("security_events")
 }
 
-model ApiKey {
-  id             String       @id @default(uuid())
-  organizationId String       @map("organization_id")
-  label          String
-  prefix         String
-  keyHash        String       @unique @map("key_hash")
-  createdAt      DateTime     @default(now()) @map("created_at")
-  revokedAt      DateTime?    @map("revoked_at")
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-
-  @@map("api_keys")
-}
-
-model Customer {
-  id                 String              @id @default(uuid())
-  organizationId     String              @map("organization_id")
-  externalCustomerId String              @map("external_customer_id")
-  phone              String?
-  email              String?
-  consent            Json                @default("{}")
-  quietHours         Json?               @map("quiet_hours")
-  createdAt          DateTime            @default(now()) @map("created_at")
-  organization       Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  anonymousIds       AnonymousIdentity[]
-  sdkEvents          SdkEvent[]
-  interactions       InteractionEvent[]
-  decisions          Decision[]
-
-  @@unique([organizationId, externalCustomerId], map: "uq_customers_org_ext")
-  @@map("customers")
-}
-
-model AnonymousIdentity {
-  id             String   @id @default(uuid())
-  organizationId String   @map("organization_id")
-  anonymousId    String   @map("anonymous_id")
-  customerId     String   @map("customer_id")
-  createdAt      DateTime @default(now()) @map("created_at")
-  customer       Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
-
-  @@unique([organizationId, anonymousId], map: "uq_anon_org_anon")
-  @@map("anonymous_identities")
-}
-
-model SdkEvent {
-  id                 String    @id @default(uuid())
-  organizationId     String    @map("organization_id")
-  eventId            String    @map("event_id")
-  customerId         String?   @map("customer_id")
-  externalCustomerId String?   @map("external_customer_id")
-  anonymousId        String?   @map("anonymous_id")
-  eventName          String    @map("event_name")
-  occurredAt         DateTime  @map("occurred_at")
-  source             String
-  schemaVersion      Int       @map("schema_version")
-  properties         Json      @default("{}")
-  receivedAt         DateTime  @default(now()) @map("received_at")
-  customer           Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
-
-  @@unique([organizationId, eventId], map: "uq_sdk_events_org_event")
-  @@index([organizationId, customerId, occurredAt], map: "idx_sdk_events_customer_time")
-  @@index([organizationId, anonymousId], map: "idx_sdk_events_anon")
-  @@map("sdk_events")
-}
-
-model InteractionEvent {
-  id             String   @id @default(uuid())
-  organizationId String   @map("organization_id")
-  interactionId  String?  @map("interaction_id")
-  customerId     String   @map("customer_id")
-  type           String
-  channel        String?
-  actionId       String?  @map("action_id")
-  status         String?
-  payload        Json     @default("{}")
-  occurredAt     DateTime @map("occurred_at")
-  receivedAt     DateTime @default(now()) @map("received_at")
-  customer       Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
-
-  @@unique([organizationId, interactionId], map: "uq_interactions_org_id")
-  @@index([organizationId, customerId, occurredAt], map: "idx_interactions_customer_time")
-  @@map("interaction_events")
-}
-
-model Decision {
-  id               String   @id @default(uuid())
-  organizationId   String   @map("organization_id")
-  customerId       String   @map("customer_id")
-  triggerEventId   String   @map("trigger_event_id")
-  triggerEventName String   @map("trigger_event_name")
-  intent           String
-  purpose          String
-  priority         Int
-  halted           Boolean  @default(false)
-  plan             Json
-  excluded         Json
-  gates            Json
-  evidence         Json
-  createdAt        DateTime @default(now()) @map("created_at")
-  customer         Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  actions          Action[]
-
-  @@unique([organizationId, triggerEventId], map: "uq_decisions_org_trigger")
-  @@index([organizationId, customerId], map: "idx_decisions_customer")
-  @@map("decisions")
-}
-
-model Action {
-  id             String    @id @default(uuid())
-  organizationId String    @map("organization_id")
-  decisionId     String    @map("decision_id")
-  step           Int
-  channel        String
-  purpose        String
-  action         String
-  status         String
-  dependsOnStep  Int?      @map("depends_on_step")
-  notBefore      DateTime? @map("not_before")
-  payload        Json
-  attempts       Int       @default(0)
-  lastError      String?   @map("last_error")
-  mock           Boolean   @default(true)
-  idempotencyKey String    @unique @map("idempotency_key")
-  createdAt      DateTime  @default(now()) @map("created_at")
-  updatedAt      DateTime  @updatedAt @map("updated_at")
-  decision       Decision  @relation(fields: [decisionId], references: [id], onDelete: Cascade)
-
-  @@index([decisionId, step], map: "idx_actions_decision_step")
-  @@map("actions")
-}
-
 model DocumentVersion {
   id            String   @id @default(uuid())
   documentId    String   @map("document_id")
@@ -307,4 +228,205 @@ model DocumentVersion {
   @@unique([documentId, rootHash], name: "uq_doc_version_root")
   @@index([rootHash], name: "idx_doc_versions_root")
   @@map("document_versions")
+}
+
+model Invitation {
+  id             String       @id @default(uuid())
+  organizationId String       @map("organization_id")
+  email          String
+  role           String
+  roleId         String?      @map("role_id")
+  tokenHash      String       @unique @map("token_hash")
+  expiresAt      DateTime     @map("expires_at")
+  usedAt         DateTime?    @map("used_at")
+  createdAt      DateTime     @default(now()) @map("created_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  roleRef      OrgRole?     @relation(fields: [roleId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId], name: "idx_invitations_org_id")
+  @@index([email], name: "idx_invitations_email")
+  @@map("invitations")
+}
+
+model UserKey {
+  id           String        @id @default(uuid())
+  userId       String        @map("user_id")
+  publicKey    String        @map("public_key")
+  createdAt    DateTime      @default(now()) @map("created_at")
+  revokedAt    DateTime?     @map("revoked_at")
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  signingSlots SigningSlot[]
+
+  @@index([userId], name: "idx_user_keys_user_id")
+  @@map("user_keys")
+}
+
+model SigningRequest {
+  id             String               @id @default(uuid())
+  documentId     String               @map("document_id")
+  organizationId String               @map("organization_id")
+  createdById    String               @map("created_by")
+  merkleRoot     String               @map("merkle_root")
+  mode           SigningMode
+  threshold      Int
+  status         SigningRequestStatus @default(PENDING)
+  deadline       DateTime?
+  createdAt      DateTime             @default(now()) @map("created_at")
+  updatedAt      DateTime             @updatedAt @map("updated_at")
+
+  document     Document      @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  organization Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User          @relation("CreatedSigningRequests", fields: [createdById], references: [id], onDelete: Restrict)
+  slots        SigningSlot[]
+
+  @@index([documentId], name: "idx_signing_requests_doc_id")
+  @@index([organizationId], name: "idx_signing_requests_org_id")
+  @@map("signing_requests")
+}
+
+model SigningSlot {
+  id             String            @id @default(uuid())
+  requestId      String            @map("request_id")
+  signerUserId   String            @map("signer_user_id")
+  userKeyId      String?           @map("user_key_id")
+  order          Int
+  status         SigningSlotStatus @default(PENDING)
+  signature      String?
+  signedAt       DateTime?         @map("signed_at")
+  declinedReason String?           @map("declined_reason")
+
+  request SigningRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  signer  User           @relation("AssignedSigningSlots", fields: [signerUserId], references: [id], onDelete: Restrict)
+  userKey UserKey?       @relation(fields: [userKeyId], references: [id], onDelete: SetNull)
+
+  @@unique([requestId, signerUserId], name: "uq_signing_slot_req_signer")
+  @@index([signerUserId, status], name: "idx_signing_slots_signer_status")
+  @@map("signing_slots")
+}
+
+model TransparencyCheckpoint {
+  id         String   @id @default(uuid())
+  day        String   @unique
+  merkleRoot String   @map("merkle_root")
+  entryCount Int      @map("entry_count")
+  entries    Json
+  signature  String
+  publicKey  String   @map("public_key")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@map("transparency_checkpoints")
+}
+
+model NotificationSetting {
+  id               String       @id @default(uuid())
+  organizationId   String       @unique @map("organization_id")
+  emailEnabled     Boolean      @default(false) @map("email_enabled")
+  emailRecipients  Json         @default("[]") @map("email_recipients")
+  slackEnabled     Boolean      @default(false) @map("slack_enabled")
+  slackWebhookUrl  String?      @map("slack_webhook_url")
+  events           Json         @default("{\"upload\":true,\"signature_requested\":true,\"signature_completed\":true,\"failed_verification\":true,\"tamper_alert\":true,\"expiry\":true}")
+  updatedAt        DateTime     @updatedAt @map("updated_at")
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("notification_settings")
+}
+
+model AlertRule {
+  id             String       @id @default(uuid())
+  organizationId String       @map("organization_id")
+  name           String
+  type           String
+  threshold      Int
+  windowMinutes  Int          @map("window_minutes")
+  enabled        Boolean      @default(true)
+  createdAt      DateTime     @default(now()) @map("created_at")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  alertEvents    AlertEvent[]
+
+  @@index([organizationId, enabled], name: "idx_alert_rules_org_enabled")
+  @@map("alert_rules")
+}
+
+model AlertEvent {
+  id             String       @id @default(uuid())
+  organizationId String       @map("organization_id")
+  ruleId         String?      @map("rule_id")
+  type           String
+  severity       String       @default("warning")
+  message        String
+  metadata       Json         @default("{}")
+  createdAt      DateTime     @default(now()) @map("created_at")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  rule           AlertRule?   @relation(fields: [ruleId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, createdAt], name: "idx_alert_events_org_created")
+  @@map("alert_events")
+}
+
+model TamperAlert {
+  id             String       @id @default(uuid())
+  organizationId String       @map("organization_id")
+  documentId     String       @map("document_id")
+  reason         String
+  details        Json         @default("{}")
+  resolvedAt     DateTime?    @map("resolved_at")
+  createdAt      DateTime     @default(now()) @map("created_at")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  document       Document     @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt], name: "idx_tamper_alerts_org_created")
+  @@map("tamper_alerts")
+}
+
+model Permission {
+  id          String           @id @default(uuid())
+  key         String           @unique
+  description String
+  roles       RolePermission[]
+
+  @@map("permissions")
+}
+
+model OrgRole {
+  id             String           @id @default(uuid())
+  organizationId String           @map("organization_id")
+  name           String
+  description    String           @default("")
+  isSystem       Boolean          @default(false) @map("is_system")
+  createdAt      DateTime         @default(now()) @map("created_at")
+  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  permissions    RolePermission[]
+  users          User[]
+  invitations    Invitation[]
+
+  @@unique([organizationId, name], name: "uq_org_role_name")
+  @@index([organizationId], name: "idx_roles_org_id")
+  @@map("roles")
+}
+
+model RolePermission {
+  roleId       String     @map("role_id")
+  permissionId String     @map("permission_id")
+  role         OrgRole    @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model OrgMonthlyUsage {
+  id                 String       @id @default(uuid())
+  organizationId     String       @map("organization_id")
+  month              String
+  uploadsCount       Int          @default(0) @map("uploads_count")
+  verificationsCount Int          @default(0) @map("verifications_count")
+  bytesProcessed     BigInt       @default(0) @map("bytes_processed")
+  blocksCount        Int          @default(0) @map("blocks_count")
+  updatedAt          DateTime     @updatedAt @map("updated_at")
+  organization       Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, month], name: "uq_org_usage_month")
+  @@index([organizationId], name: "idx_org_usage_org_id")
+  @@map("org_monthly_usage")
 }

@@ -1,9 +1,10 @@
 import { ApiError, handle, ok, readJson } from "@/lib/api";
 import { db } from "@/lib/db";
 import { hashPassword } from "@/lib/auth/password";
+import { resolveOrgRole } from "@/lib/auth/permissions";
 import { requirePermission } from "@/lib/auth/session";
 import { logSecurityEvent } from "@/lib/security-events";
-import { parseEmail, parsePassword, parseRole } from "@/lib/validation";
+import { parseEmail, parsePassword } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -24,17 +25,17 @@ export const POST = handle(async (req) => {
   const body = await readJson(req);
   const email = parseEmail(body.email);
   const password = parsePassword(body.password);
-  const role = parseRole(body.role ?? "VIEWER");
+  const resolved = await resolveOrgRole(admin.organizationId, body.role ?? "VIEWER");
 
   const passwordHash = await hashPassword(password);
   try {
     const user = await db.$transaction(async (tx) => {
       const created = await tx.user.create({
-        data: { organizationId: admin.organizationId, email, passwordHash, role },
+        data: { organizationId: admin.organizationId, email, passwordHash, role: resolved.name, roleId: resolved.id },
         select: userSelect,
       });
       await logSecurityEvent(
-        { organizationId: admin.organizationId, actorId: admin.userId, targetUserId: created.id, action: "USER_CREATED", details: { email, role } },
+        { organizationId: admin.organizationId, actorId: admin.userId, targetUserId: created.id, action: "USER_CREATED", details: { email, role: resolved.name } },
         tx
       );
       return created;

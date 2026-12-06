@@ -36,6 +36,33 @@ export async function merkleRoot(leaves: string[]): Promise<string> {
 
 export interface FileDigest { fileHash: string; root: string; leaves: string[] }
 
+export interface MerkleProofStepBrowser {
+  position: "left" | "right";
+  hash: string;
+}
+
+/** Computes the domain-separated leaf hash (0x00 || chunk) in the browser. */
+export async function hashLeafBrowser(chunk: Uint8Array): Promise<string> {
+  return sha256Parts(LEAF, chunk);
+}
+
+/** Verifies a Merkle inclusion proof 100% client-side in the browser. */
+export async function verifyMerkleProofBrowser(
+  leafHash: string,
+  proof: MerkleProofStepBrowser[],
+  root: string
+): Promise<boolean> {
+  let current = leafHash.toLowerCase();
+  for (const step of proof) {
+    const sibling = step.hash.toLowerCase();
+    current =
+      step.position === "left"
+        ? await sha256Parts(NODE, fromHex(sibling), fromHex(current))
+        : await sha256Parts(NODE, fromHex(current), fromHex(sibling));
+  }
+  return current === root.toLowerCase();
+}
+
 /** Computes the whole-file hash, leaf hashes and Merkle root locally. The bytes never leave the browser. */
 export async function digestFile(data: ArrayBuffer, chunkSize: number = CHUNK_SIZE): Promise<FileDigest> {
   const bytes = new Uint8Array(data);

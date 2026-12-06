@@ -2,6 +2,10 @@ import { findSupersededVersion } from "./versioning";
 import { ApiError } from "./api";
 import { db } from "./db";
 import { buildMerkleTreeFromLeaves, CHUNK_SIZE, sha256 } from "./crypto/merkle";
+import { buildSigningMessage, verifyEd25519Signature } from "./crypto/signing";
+import { evaluateVerificationAlertRules } from "./alerts";
+import { emitOrgEvent } from "./events-bus";
+import { checkAndRecordVerificationUsage } from "./usage";
 
 const HEX64 = /^[0-9a-f]{64}$/;
 
@@ -43,7 +47,7 @@ async function locateTampering(leaves: string[], documentId?: string) {
 
   const doc = await db.document.findUnique({
     where: { id },
-    select: { id: true, title: true, merkleBlocks: { orderBy: { blockIndex: "asc" } } },
+    select: { id: true, organizationId: true, title: true, merkleBlocks: { orderBy: { blockIndex: "asc" } } },
   });
   if (!doc) return null;
 
@@ -58,7 +62,7 @@ async function locateTampering(leaves: string[], documentId?: string) {
       });
     }
   }
-  return { id: doc.id, title: doc.title, storedBlocks: stored.length, candidateBlocks: leaves.length, tamperedBlocks };
+  return { id: doc.id, organizationId: doc.organizationId, title: doc.title, storedBlocks: stored.length, candidateBlocks: leaves.length, tamperedBlocks };
 }
 
 export async function verifyHashes(input: { fileHash: string; leaves: string[]; documentId?: string; ip: string }) {
@@ -67,40 +71,135 @@ export async function verifyHashes(input: { fileHash: string; leaves: string[]; 
 
   const match = await db.document.findFirst({
     where: { merkleRoot, fileHash: input.fileHash },
-    select: { id: true, title: true, createdAt: true },
+    select: { id: true, organizationId: true, title: true, status: true, expiresAt: true, createdAt: true },
   });
   const old = match ? null : await findSupersededVersion(merkleRoot);
   const closest = match || old ? null : await locateTampering(input.leaves, input.documentId);
+  const ipHash = sha256(`${process.env.JWT_ACCESS_SECRET ?? ""}:${input.ip}`);
+
+  const orgIdForQuota = match?.organizationId ?? closest?.organizationId ?? null;
+  if (orgIdForQuota) {
+    await checkAndRecordVerificationUsage(orgIdForQuota, 1);
+  }
 
   await db.verificationAttempt.create({
     data: {
-      documentId: match?.id ?? null,
+      documentId: match?.id ?? closest?.id ?? null,
       isAuthentic: !!match,
       fileHash: input.fileHash,
       merkleRoot,
-      ipAddressHash: sha256(`${process.env.JWT_ACCESS_SECRET ?? ""}:${input.ip}`),
+      ipAddressHash: ipHash,
     },
   });
 
   if (match) {
+    emitOrgEvent(match.organizationId, "verification", {
+      authentic: true,
+      documentId: match.id,
+      title: match.title,
+      status: match.status,
+    });
+    const signatures = await loadVerifiedSignatures(match.id, merkleRoot);
     return {
       authentic: true,
       state: "current" as const,
       versionNumber: null,
       currentVersionNumber: null,
-      document: { title: match.title, registeredAt: match.createdAt },
+      document: { title: match.title, registeredAt: match.createdAt, status: match.status, expiresAt: match.expiresAt },
+      signatures,
       computed,
     };
   }
   if (old) {
+    const signatures = await loadVerifiedSignatures(old.documentId, merkleRoot);
     return {
       authentic: true,
       state: "superseded" as const,
       versionNumber: old.versionNumber,
       currentVersionNumber: old.currentVersionNumber,
-      document: { title: old.documentTitle, registeredAt: null },
+      document: { title: old.documentTitle, registeredAt: null, status: null, expiresAt: null },
+      signatures,
       computed,
     };
   }
-  return { authentic: false, state: "unrecognized" as const, closestMatch: closest, computed };
+
+  if (closest?.organizationId) {
+    emitOrgEvent(closest.organizationId, "verification", {
+      authentic: false,
+      documentId: closest.id,
+      title: closest.title,
+      tamperedBlocks: closest.tamperedBlocks.length,
+    });
+    await evaluateVerificationAlertRules({
+      organizationId: closest.organizationId,
+      ipHash,
+      documentId: closest.id,
+    });
+  }
+
+  const publicClosest = closest
+    ? {
+        id: closest.id,
+        title: closest.title,
+        storedBlocks: closest.storedBlocks,
+        candidateBlocks: closest.candidateBlocks,
+        tamperedBlocks: closest.tamperedBlocks,
+      }
+    : null;
+  return { authentic: false, state: "unrecognized" as const, closestMatch: publicClosest, computed };
+}
+
+async function loadVerifiedSignatures(documentId: string, merkleRoot: string) {
+  const requests = await db.signingRequest.findMany({
+    where: { documentId, merkleRoot },
+    orderBy: { createdAt: "asc" },
+    select: {
+      id: true,
+      merkleRoot: true,
+      status: true,
+      slots: {
+        where: { status: "SIGNED" },
+        orderBy: { order: "asc" },
+        select: {
+          id: true,
+          signature: true,
+          signedAt: true,
+          signer: { select: { email: true } },
+          userKey: { select: { publicKey: true } },
+        },
+      },
+    },
+  });
+
+  const out: {
+    requestId: string;
+    requestStatus: string;
+    signerEmail: string;
+    signedAt: string;
+    publicKey: string | null;
+    valid: boolean;
+  }[] = [];
+
+  for (const r of requests) {
+    for (const s of r.slots) {
+      if (!s.signature || !s.signedAt) continue;
+      const timestamp = s.signedAt.toISOString();
+      const valid = s.userKey?.publicKey
+        ? verifyEd25519Signature(
+            s.userKey.publicKey,
+            buildSigningMessage({ merkleRoot: r.merkleRoot, requestId: r.id, timestamp }),
+            s.signature
+          )
+        : false;
+      out.push({
+        requestId: r.id,
+        requestStatus: r.status,
+        signerEmail: s.signer.email,
+        signedAt: timestamp,
+        publicKey: s.userKey?.publicKey ?? null,
+        valid,
+      });
+    }
+  }
+  return out;
 }
