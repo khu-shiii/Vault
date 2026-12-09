@@ -14,7 +14,8 @@ export type SecurityAction =
   | "ROLE_DELETED"
   | "ORG_SETTINGS_UPDATED"
   | "COMPLIANCE_EXPORT_CSV"
-  | "COMPLIANCE_EXPORT_BUNDLE";
+  | "COMPLIANCE_EXPORT_BUNDLE"
+  | "CHAT_TOOL_CALL";
 
 export async function logSecurityEvent(
   e: { organizationId: string; actorId: string; targetUserId?: string | null; action: SecurityAction; details?: Record<string, unknown> },

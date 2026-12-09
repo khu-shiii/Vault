@@ -89,21 +89,28 @@ export async function ensureOrgDefaultRoles(organizationId: string, client: DbCl
   for (const def of DEFAULT_ROLES) {
     const found = existing.find((r) => r.name === def.name);
     if (!found) {
-      const created = await client.orgRole.create({
-        data: {
-          organizationId,
-          name: def.name,
-          description: def.description,
-          isSystem: true,
-        },
-      });
-      const links = def.permissions
-        .map((key) => permByKey.get(key))
-        .filter((id): id is string => Boolean(id))
-        .map((permissionId) => ({ roleId: created.id, permissionId }));
-      if (links.length > 0) {
-        await client.rolePermission.createMany({ data: links, skipDuplicates: true });
+      try{
+        const created = await client.orgRole.create({
+          data: {
+            organizationId,
+            name: def.name,
+            description: def.description,
+            isSystem: true,
+          },
+        });
+        const links = def.permissions
+          .map((key) => permByKey.get(key))
+          .filter((id): id is string => Boolean(id))
+          .map((permissionId) => ({ roleId: created.id, permissionId }));
+        if (links.length > 0) {
+          await client.rolePermission.createMany({ data: links, skipDuplicates: true });
+        }
       }
+      catch (err: unknown) {
+        const code = typeof err === "object" && err !== null && "code" in err ? (err as { code?: string }).code : undefined;
+        if (code !== "P2002") throw err;
+      }
+      
     }
   }
 
