@@ -1,13 +1,6 @@
 import { ApiError, clientIp, handle, ok, readJson } from "@/lib/api";
 import { rateLimit } from "@/lib/rate-limit";
-import { parseHashes, verifyHashes } from "@/lib/verify";
-
-const DEFAULT_MAX_BATCH = 20;
-
-export function getMaxVerifyBatch(): number {
-  const n = Number(process.env.MAX_VERIFY_BATCH);
-  return Number.isInteger(n) && n > 0 ? n : DEFAULT_MAX_BATCH;
-}
+import { getMaxVerifyBatch, parseHashes, verifyHashes } from "@/lib/verify";
 
 /** Zero-upload verification: the browser sends only hashes (single item or bounded batch). */
 export const POST = handle(async (req) => {

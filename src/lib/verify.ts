@@ -8,6 +8,12 @@ import { emitOrgEvent } from "./events-bus";
 import { checkAndRecordVerificationUsage } from "./usage";
 
 const HEX64 = /^[0-9a-f]{64}$/;
+const DEFAULT_MAX_BATCH = 20;
+
+export function getMaxVerifyBatch(): number {
+  const n = Number(process.env.MAX_VERIFY_BATCH);
+  return Number.isInteger(n) && n > 0 ? n : DEFAULT_MAX_BATCH;
+}
 
 /** The server derives the root itself from the leaves, so a client cannot claim a root it didn't compute. */
 export function rootFromLeaves(leaves: string[]): string {
